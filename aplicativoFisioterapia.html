@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Clínica de Fisioterapia</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:15px system-ui,sans-serif;background:#f3f6f6;color:#17302f}
+header{background:#0f6b66;color:#fff;padding:12px 24px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+header h1{font-size:18px;margin:0 auto 0 0}
+button{font:inherit;padding:8px 14px;border:1px solid #0f6b66;border-radius:6px;background:#fff;color:#0f6b66;cursor:pointer}
+button.p{background:#0f6b66;color:#fff}
+header button{border-color:#fff}
+header button.on{background:#bfeae4}
+main{max-width:1000px;margin:20px auto;padding:0 16px}
+section{background:#fff;border-radius:10px;padding:18px;margin-bottom:16px}
+h2{margin-top:0;font-size:17px}
+form{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;align-items:end}
+label{display:grid;gap:4px;font-size:13px}
+input,select,textarea{font:inherit;padding:7px;border:1px solid #bcccca;border-radius:6px;width:100%}
+.w{grid-column:1/-1}
+table{width:100%;border-collapse:collapse;margin-top:12px}
+td,th{text-align:left;padding:8px;border-bottom:1px solid #e1e9e8;vertical-align:top;white-space:pre-wrap}
+td button{padding:3px 8px;margin:0 4px 4px 0;font-size:13px}
+.doc{white-space:pre-wrap;line-height:1.5}
+#print{display:none}
+@media print{header,main{display:none}#print{display:block;background:#fff}body{background:#fff;color:#000}tr{break-inside:avoid}}
+</style>
+</head>
+<body>
+<header>
+<h1>Clínica de Fisioterapia</h1>
+<span id="nav"></span>
+<button id="bkp">Salvar backup</button>
+<button id="rst">Restaurar backup</button>
+<input type="file" id="file" accept=".json" hidden>
+</header>
+<main id="app"></main>
+<div id="print"></div>
+<script>
+const KEY='clinicaFisio';
+const empty=()=>({pac:[],age:[],evo:[],fin:[]});
+let db=empty(), aba='age', edit=null, busca='';
+try{db=Object.assign(empty(),JSON.parse(localStorage.getItem(KEY)||'{}'))}
+catch(e){alert('Não foi possível ler os dados salvos. Restaure um backup antes de cadastrar.')}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(db))}catch(e){alert('ATENÇÃO: os dados não foram salvos neste navegador.')}}
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const hoje=()=>{const d=new Date();return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)};
+const br=d=>d?d.split('-').reverse().join('/'):'';
+const money=v=>Number(v).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+const nome=id=>(db.pac.find(p=>p.id===id)||{}).nome||'(removido)';
+const pacOpts=()=>[['','Selecione...'],...[...db.pac].sort((a,b)=>a.nome.localeCompare(b.nome)).map(p=>[p.id,p.nome])];
+
+const T={
+age:{titulo:'Agenda',campos:[['pid','Paciente','pac'],['data','Data','date'],['hora','Horário','time'],['status','Situação',['Marcada','Realizada','Faltou','Cancelada']],['obs','Observação','text']],
+ cols:['Data','Hora','Paciente','Situação','Observação'],row:r=>[br(r.data),r.hora,nome(r.pid),r.status,r.obs],sort:(a,b)=>(a.data+a.hora).localeCompare(b.data+b.hora)},
+pac:{titulo:'Pacientes',campos:[['nome','Nome completo','text'],['nasc','Nascimento','date'],['tel','Telefone','tel'],['cpf','CPF','text'],['end','Endereço','text'],['queixa','Queixa principal / diagnóstico','area']],
+ cols:['Nome','Nascimento','Telefone','Queixa'],row:r=>[r.nome,br(r.nasc),r.tel,r.queixa],sort:(a,b)=>a.nome.localeCompare(b.nome)},
+evo:{titulo:'Prontuário e evolução',campos:[['pid','Paciente','pac'],['data','Data','date'],['dor','Dor (0 a 10)','number'],['texto','Avaliação, conduta e evolução','area']],
+ cols:['Data','Paciente','Dor','Registro'],row:r=>[br(r.data),nome(r.pid),r.dor,r.texto],sort:(a,b)=>b.data.localeCompare(a.data)},
+fin:{titulo:'Financeiro',campos:[['pid','Paciente','pac'],['data','Vencimento','date'],['desc','Descrição (sessão, pacote...)','text'],['valor','Valor (R$)','number'],['status','Situação',['Pendente','Pago']]],
+ cols:['Vencimento','Paciente','Descrição','Valor','Situação'],row:r=>[br(r.data),nome(r.pid),r.desc,money(r.valor),r.status],sort:(a,b)=>b.data.localeCompare(a.data)}
+};
+const obrig=['nome','pid','data','hora','valor','texto'];
+
+function campo([k,l,t],v){
+ const req=obrig.includes(k)?' required':'';
+ const at=`name="${k}"${req}`;
+ let c;
+ if(t==='pac'||Array.isArray(t)){
+  const o=t==='pac'?pacOpts():t.map(x=>[x,x]);
+  c=`<select ${at}>${o.map(([a,b])=>`<option value="${esc(a)}"${a===v?' selected':''}>${esc(b)}</option>`).join('')}</select>`;
+ }else if(t==='area')c=`<textarea ${at} rows="4">${esc(v)}</textarea>`;
+ else{
+  const extra=k==='dor'?' min="0" max="10"':k==='valor'?' min="0" step="0.01"':'';
+  c=`<input ${at} type="${t}" value="${esc(v??(k==='data'?hoje():''))}"${extra}>`;
+ }
+ return `<label class="${t==='area'?'w':''}">${l}${c}</label>`;
+}
+
+function lista(){
+ const t=T[aba], q=busca.toLowerCase();
+ const rows=[...db[aba]].sort(t.sort).filter(r=>t.row(r).join(' ').toLowerCase().includes(q));
+ let h='';
+ if(aba==='fin'){
+  const soma=s=>money(rows.filter(r=>r.status===s).reduce((n,r)=>n+Number(r.valor),0));
+  h+=`<p><b>Recebido:</b> ${soma('Pago')} &nbsp; <b>Pendente:</b> ${soma('Pendente')}</p>`;
+ }
+ h+=`<table><tr>${t.cols.map(c=>`<th>${c}</th>`).join('')}<th></th></tr>`;
+ h+=rows.map(r=>`<tr>${t.row(r).map(v=>`<td>${esc(v)}</td>`).join('')}<td><button data-ed="${r.id}">Editar</button><button data-del="${r.id}">Excluir</button></td></tr>`).join('');
+ $('#lista').innerHTML=h+'</table>'+(rows.length?'':'<p>Nenhum registro.</p>');
+}
+
+// Anexos ficam no IndexedDB (o localStorage é pequeno demais para exames)
+const idb=new Promise((ok,no)=>{const q=indexedDB.open(KEY,1);q.onupgradeneeded=()=>q.result.createObjectStore('anx',{keyPath:'id'});q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error)});
+async function tx(modo,fn){const d=await idb;return new Promise((ok,no)=>{const t=d.transaction('anx',modo),q=fn(t.objectStore('anx'));t.oncomplete=()=>ok(q&&q.result);t.onerror=t.onabort=()=>no(t.error)})}
+const anexos=()=>tx('readonly',s=>s.getAll());
+const novoId=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+const lerURL=f=>new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=()=>no(r.error);r.readAsDataURL(f)});
+const EXTRA={anx:'Exames',doc:'Relatório e atestado'};
+const sel=(id,rot)=>`<label>${rot}<select id="${id}" name="${id}">${pacOpts().map(([a,b])=>`<option value="${esc(a)}">${esc(b)}</option>`).join('')}</select></label>`;
+
+async function listaAnexos(){
+ const l=(await anexos()).sort((a,b)=>b.data.localeCompare(a.data));
+ if(aba!=='anx')return;
+ $('#lista').innerHTML=`<table><tr><th>Data</th><th>Paciente</th><th>Descrição</th><th>Arquivo</th><th></th></tr>${l.map(x=>`<tr><td>${br(x.data)}</td><td>${esc(nome(x.pid))}</td><td>${esc(x.desc)}</td><td>${esc(x.arq)}</td><td><button data-baixar="${esc(x.id)}">Baixar</button><button data-xanx="${esc(x.id)}">Excluir</button></td></tr>`).join('')}</table>${l.length?'':'<p>Nenhum exame anexado.</p>'}`;
+}
+function telaAnexos(){
+ $('#app').innerHTML=`<section><h2>Anexar exame</h2><form id="fa">${sel('pid','Paciente')}
+ <label>Data do exame<input name="data" type="date" value="${hoje()}" required></label>
+ <label>Descrição<input name="desc" required></label>
+ <label>Arquivo (PDF ou imagem, até 15 MB)<input name="arq" type="file" accept=".pdf,image/*" required></label>
+ <div><button class="p">Anexar</button></div></form></section><section><div id="lista"></div></section>`;
+ $('#fa [name=pid]').required=true;
+ listaAnexos().catch(()=>alert('Este navegador não permitiu acessar os anexos.'));
+}
+function telaDocs(){
+ $('#app').innerHTML=`<section><h2>Dados do profissional</h2><div id="prof" style="display:grid;gap:10px">
+ ${[['clinica','Nome da clínica'],['fisio','Fisioterapeuta'],['crefito','CREFITO'],['cidade','Cidade']].map(([k,l])=>`<label>${l}<input data-cfg="${k}" value="${esc((db.cfg||{})[k])}"></label>`).join('')}</div></section>
+ <section><h2>Relatório do paciente</h2>${sel('rp','Paciente')}<p><button class="p" data-imp="rel">Imprimir relatório</button></p></section>
+ <section><h2>Atestado</h2>${sel('at','Paciente')}
+ <label>Data<input id="atd" type="date" value="${hoje()}"></label>
+ <label>Texto (revise antes de imprimir; deixe em branco para usar o texto de comparecimento)<textarea id="att" rows="5"></textarea></label>
+ <p><button class="p" data-imp="ate">Imprimir atestado</button></p></section>`;
+}
+function imprimir(tipo){
+ const pid=$(tipo==='rel'?'#rp':'#at').value, p=db.pac.find(x=>x.id===pid), c=db.cfg||{};
+ if(!p)return alert('Selecione o paciente.');
+ if(!c.fisio||!c.crefito)return alert('Preencha o nome do fisioterapeuta e o CREFITO.');
+ const id=`${esc(p.nome)}${p.cpf?', CPF '+esc(p.cpf):''}`;
+ let h=`<h2>${esc(c.clinica)}</h2>`;
+ if(tipo==='rel'){
+  const de=k=>db[k].filter(x=>x.pid===pid).sort((a,b)=>a.data.localeCompare(b.data));
+  h+=`<h3>Relatório fisioterapêutico</h3><p>Paciente: ${id}<br>Nascimento: ${br(p.nasc)}</p><p class="doc">Queixa / diagnóstico: ${esc(p.queixa)}</p>
+  <p>Sessões realizadas: ${de('age').filter(x=>x.status==='Realizada').length} | Faltas: ${de('age').filter(x=>x.status==='Faltou').length}</p>
+  <table><tr><th>Data</th><th>Dor</th><th>Evolução</th></tr>${de('evo').map(x=>`<tr><td>${br(x.data)}</td><td>${esc(x.dor)}</td><td>${esc(x.texto)}</td></tr>`).join('')}</table>`;
+ }else{
+  const d=$('#atd').value;
+  if(!d)return alert('Informe a data.');
+  const texto=$('#att').value.trim();
+  h+=`<h3>Atestado</h3><p class="doc">${texto?`Paciente: ${id}\n\n${esc(texto)}`:`Atesto, para os devidos fins, que ${id}, compareceu a atendimento fisioterapêutico em ${br(d)}.`}</p>`;
+ }
+ const data=tipo==='rel'?hoje():$('#atd').value;
+ h+=`<p>${esc(c.cidade)}${c.cidade?', ':''}${br(data)}</p><br><br><p>_______________________________<br>${esc(c.fisio)}<br>CREFITO ${esc(c.crefito)}</p>`;
+ $('#print').innerHTML=h;print();
+}
+
+function render(){
+ const t=T[aba], r=(db[aba]||[]).find(x=>x.id===edit)||{};
+ $('#nav').innerHTML=[...Object.entries(T).map(([k,v])=>[k,v.titulo]),...Object.entries(EXTRA)].map(([k,v])=>`<button data-aba="${k}" class="${k===aba?'on':''}">${v}</button> `).join('');
+ if(aba==='anx')return telaAnexos();
+ if(aba==='doc')return telaDocs();
+ $('#app').innerHTML=`<section><h2>${edit?'Editar':'Novo registro'}: ${t.titulo}</h2>
+ ${aba!=='pac'&&!db.pac.length?'<p>Cadastre primeiro um paciente na aba Pacientes.</p>':''}
+ <form id="f">${t.campos.map(c=>campo(c,r[c[0]])).join('')}<div><button class="p">Salvar</button> ${edit?'<button type="button" data-cancel>Cancelar</button>':''}</div></form></section>
+ <section><input id="q" placeholder="Buscar por nome, data (dd/mm/aaaa)..." value="${esc(busca)}"><div id="lista"></div></section>`;
+ lista();
+}
+
+document.addEventListener('submit',async e=>{
+ e.preventDefault();
+ if(e.target.id==='fa'){
+  const f=new FormData(e.target),a=f.get('arq');
+  if(a.size>15*1024*1024)return alert('Arquivo maior que 15 MB.');
+  try{const x={id:novoId(),pid:f.get('pid'),data:f.get('data'),desc:f.get('desc'),arq:a.name,url:await lerURL(a)};await tx('readwrite',s=>s.put(x));render()}
+  catch(x){alert('Não foi possível salvar o anexo.')}
+  return;
+ }
+ const r=Object.fromEntries(new FormData(e.target));
+ if(aba==='age'&&r.status!=='Cancelada'&&db.age.some(x=>x.id!==edit&&x.data===r.data&&x.hora===r.hora&&x.status!=='Cancelada')&&!confirm('Já existe sessão nesse dia e horário. Salvar mesmo assim?'))return;
+ if(edit)Object.assign(db[aba].find(x=>x.id===edit),r);
+ else db[aba].push({id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),...r});
+ edit=null;save();render();
+});
+document.addEventListener('input',e=>{if(e.target.id==='q'){busca=e.target.value;lista()}
+ const k=e.target.dataset.cfg;if(k){db.cfg={...db.cfg,[k]:e.target.value};save()}});
+document.addEventListener('click',async e=>{
+ const d=e.target.dataset;
+ if(d.aba){aba=d.aba;edit=null;busca='';render()}
+ if(d.ed){edit=d.ed;render();scrollTo(0,0)}
+ if('cancel' in d){edit=null;render()}
+ if(d.imp)imprimir(d.imp);
+ if(d.baixar){const x=(await anexos()).find(i=>i.id===d.baixar),a=document.createElement('a');a.href=x.url;a.download=x.arq;a.click()}
+ if(d.xanx&&confirm('Excluir este anexo?')){await tx('readwrite',s=>s.delete(d.xanx));render()}
+ if(d.del){
+  if(aba==='pac'&&['age','evo','fin'].some(k=>db[k].some(x=>x.pid===d.del)))return alert('Este paciente tem agenda, evolução ou financeiro. Exclua esses registros antes.');
+  if(aba==='pac'&&(await anexos()).some(x=>x.pid===d.del))return alert('Este paciente tem exames anexados. Exclua-os antes.');
+  if(confirm('Excluir este registro?')){db[aba]=db[aba].filter(x=>x.id!==d.del);if(edit===d.del)edit=null;save();render()}
+ }
+});
+$('#bkp').onclick=async()=>{
+ let anx;try{anx=await anexos()}catch(x){return alert('Não foi possível ler os anexos. Backup não gerado.')}
+ const a=document.createElement('a');
+ a.href=URL.createObjectURL(new Blob([JSON.stringify({...db,anx})],{type:'application/json'}));
+ a.download=`backup-clinica-${hoje()}.json`;a.click();
+};
+$('#rst').onclick=()=>$('#file').click();
+$('#file').onchange=async e=>{
+ try{
+  const n=JSON.parse(await e.target.files[0].text());
+  if(!Object.keys(empty()).every(k=>Array.isArray(n[k])))throw 0;
+  if(confirm('Substituir TODOS os dados atuais pelos do backup?')){
+   const {anx=[],...dados}=n;
+   await tx('readwrite',s=>{s.clear();anx.forEach(x=>s.put(x))});
+   db=dados;edit=null;save();render();
+  }
+ }catch(x){alert('Arquivo de backup inválido.')}
+ e.target.value='';
+};
+render();
+</script>
+</body>
+</html>
